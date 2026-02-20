@@ -22,6 +22,13 @@ interface ActivityEntry {
   timestamp: number;
 }
 
+interface BacklogTask {
+  text: string;
+  done: boolean;
+  project?: string;
+  section: string;
+}
+
 const STATUS_COLORS: Record<string, string> = {
   active: "bg-green-500/20 text-green-400 border-green-500/30",
   stable: "bg-blue-500/20 text-blue-400 border-blue-500/30",
@@ -39,20 +46,26 @@ const PROJECT_COLORS: Record<string, string> = {
 export default function Dashboard() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [backlog, setBacklog] = useState<BacklogTask[]>([]);
+  const [backlogStats, setBacklogStats] = useState({ total: 0, completed: 0, remaining: 0 });
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState("");
 
   useEffect(() => {
     async function load() {
       try {
-        const [projRes, actRes] = await Promise.all([
+        const [projRes, actRes, blRes] = await Promise.all([
           fetch("/api/projects"),
           fetch("/api/activity"),
+          fetch("/api/backlog"),
         ]);
         const projData = await projRes.json();
         const actData = await actRes.json();
+        const blData = await blRes.json();
         setProjects(projData.projects);
         setActivity(actData.activity);
+        setBacklog(blData.tasks || []);
+        setBacklogStats({ total: blData.total || 0, completed: blData.completed || 0, remaining: blData.remaining || 0 });
         setLastUpdated(new Date().toLocaleTimeString());
       } catch (e) {
         console.error("Failed to load:", e);
@@ -95,6 +108,43 @@ export default function Dashboard() {
         <StatCard label="Source Files" value={totalFiles} icon="📄" />
         <StatCard label="Lines of Code" value={totalLines} icon="💻" />
         <StatCard label="Recent Commits" value={totalCommits} icon="🔄" />
+      </div>
+
+      {/* Backlog */}
+      <div className="mb-8">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-xl font-semibold text-gray-300">Backlog</h2>
+          <div className="flex items-center gap-4 text-sm text-gray-500">
+            <span className="text-green-400">{backlogStats.completed} done</span>
+            <span className="text-yellow-400">{backlogStats.remaining} remaining</span>
+            <div className="w-32 h-2 bg-gray-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-green-500 to-emerald-400 rounded-full transition-all"
+                style={{ width: backlogStats.total ? `${(backlogStats.completed / backlogStats.total) * 100}%` : "0%" }}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {backlog.filter(t => !t.done).map((task, i) => (
+            <div key={i} className="bg-gray-900 rounded-lg border border-gray-800 px-4 py-3 flex items-start gap-3 hover:border-gray-700 transition-colors">
+              <span className="text-yellow-500 mt-0.5">○</span>
+              <div className="min-w-0 flex-1">
+                <p className="text-gray-300 text-sm">{task.text}</p>
+                <p className="text-xs text-gray-600 mt-1">{task.section}{task.project ? ` · ${task.project}` : ""}</p>
+              </div>
+            </div>
+          ))}
+          {backlog.filter(t => t.done).slice(0, 4).map((task, i) => (
+            <div key={`done-${i}`} className="bg-gray-900/50 rounded-lg border border-gray-800/50 px-4 py-3 flex items-start gap-3 opacity-60">
+              <span className="text-green-500 mt-0.5">✓</span>
+              <div className="min-w-0 flex-1">
+                <p className="text-gray-500 text-sm line-through">{task.text}</p>
+                <p className="text-xs text-gray-700 mt-1">{task.section}</p>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">

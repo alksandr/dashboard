@@ -29,6 +29,24 @@ interface BacklogTask {
   section: string;
 }
 
+interface HealthData {
+  system: {
+    hostname: string;
+    platform: string;
+    arch: string;
+    uptime: { display: string };
+    nodeVersion: string;
+  };
+  resources: {
+    cpu: { load1: string; load5: string; cores: number; percentUsed: number };
+    memory: { total: string; used: string; free: string; percentUsed: number };
+    disk: { total: string; used: string; available: string; percentUsed: number } | null;
+  };
+  git: Record<string, { branch: string; modified: number; ahead: number; behind: number; clean: boolean } | null>;
+  network: { activePorts: { port: number; pid?: string }[] };
+  timestamp: string;
+}
+
 const STATUS_COLORS: Record<string, string> = {
   active: "bg-green-500/20 text-green-400 border-green-500/30",
   stable: "bg-blue-500/20 text-blue-400 border-blue-500/30",
@@ -48,24 +66,28 @@ export default function Dashboard() {
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [backlog, setBacklog] = useState<BacklogTask[]>([]);
   const [backlogStats, setBacklogStats] = useState({ total: 0, completed: 0, remaining: 0 });
+  const [health, setHealth] = useState<HealthData | null>(null);
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState("");
 
   useEffect(() => {
     async function load() {
       try {
-        const [projRes, actRes, blRes] = await Promise.all([
+        const [projRes, actRes, blRes, healthRes] = await Promise.all([
           fetch("/api/projects"),
           fetch("/api/activity"),
           fetch("/api/backlog"),
+          fetch("/api/health"),
         ]);
         const projData = await projRes.json();
         const actData = await actRes.json();
         const blData = await blRes.json();
+        const healthData = await healthRes.json();
         setProjects(projData.projects);
         setActivity(actData.activity);
         setBacklog(blData.tasks || []);
         setBacklogStats({ total: blData.total || 0, completed: blData.completed || 0, remaining: blData.remaining || 0 });
+        setHealth(healthData);
         setLastUpdated(new Date().toLocaleTimeString());
       } catch (e) {
         console.error("Failed to load:", e);
@@ -109,6 +131,9 @@ export default function Dashboard() {
         <StatCard label="Lines of Code" value={totalLines} icon="💻" />
         <StatCard label="Recent Commits" value={totalCommits} icon="🔄" />
       </div>
+
+      {/* System Health */}
+      {health && <HealthPanel health={health} />}
 
       {/* Backlog */}
       <div className="mb-8">
@@ -249,6 +274,104 @@ function ProjectCard({ project }: { project: Project }) {
           </a>
         </div>
       )}
+    </div>
+  );
+}
+
+function ResourceBar({ label, percent, color, detail }: { label: string; percent: number; color: string; detail: string }) {
+  const barColor = percent > 90 ? "bg-red-500" : percent > 70 ? "bg-yellow-500" : color;
+  return (
+    <div className="flex-1">
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-xs text-gray-400">{label}</span>
+        <span className="text-xs text-gray-500">{detail}</span>
+      </div>
+      <div className="w-full h-2 bg-gray-800 rounded-full overflow-hidden">
+        <div className={`h-full ${barColor} rounded-full transition-all`} style={{ width: `${Math.min(percent, 100)}%` }} />
+      </div>
+      <p className="text-xs text-gray-600 mt-0.5">{percent}%</p>
+    </div>
+  );
+}
+
+function HealthPanel({ health }: { health: HealthData }) {
+  const { system, resources, git, network } = health;
+  
+  return (
+    <div className="mb-8">
+      <h2 className="text-xl font-semibold text-gray-300 mb-3">System Health</h2>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Resources */}
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-4">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-medium text-gray-300">📊 Resources</h3>
+            <span className="text-xs text-gray-600">{system.hostname} • {system.uptime.display} uptime</span>
+          </div>
+          <div className="flex gap-6">
+            <ResourceBar
+              label="CPU"
+              percent={resources.cpu.percentUsed}
+              color="bg-blue-500"
+              detail={`${resources.cpu.load1} / ${resources.cpu.cores} cores`}
+            />
+            <ResourceBar
+              label="Memory"
+              percent={resources.memory.percentUsed}
+              color="bg-purple-500"
+              detail={`${resources.memory.used} / ${resources.memory.total}`}
+            />
+            {resources.disk && (
+              <ResourceBar
+                label="Disk"
+                percent={resources.disk.percentUsed}
+                color="bg-emerald-500"
+                detail={`${resources.disk.used} / ${resources.disk.total}`}
+              />
+            )}
+          </div>
+          <div className="mt-3 pt-3 border-t border-gray-800 flex gap-4 text-xs text-gray-500">
+            <span>{system.platform}</span>
+            <span>{system.arch}</span>
+            <span>Node {system.nodeVersion}</span>
+          </div>
+        </div>
+
+        {/* Git Status */}
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-4">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-medium text-gray-300">🔀 Git Status</h3>
+            {network.activePorts.length > 0 && (
+              <span className="text-xs text-gray-600">
+                Ports: {network.activePorts.map(p => p.port).join(", ")}
+              </span>
+            )}
+          </div>
+          <div className="space-y-2">
+            {Object.entries(git).map(([name, status]) => {
+              if (!status) return null;
+              return (
+                <div key={name} className="flex items-center gap-3 text-sm">
+                  <span className={`w-2 h-2 rounded-full flex-shrink-0 ${status.clean ? "bg-green-500" : "bg-yellow-500"}`} />
+                  <span className="text-gray-300 font-medium w-40 truncate">{name}</span>
+                  <code className="text-xs text-gray-600">{status.branch}</code>
+                  {status.modified > 0 && (
+                    <span className="text-xs text-yellow-400">{status.modified} changed</span>
+                  )}
+                  {status.ahead > 0 && (
+                    <span className="text-xs text-blue-400">↑{status.ahead}</span>
+                  )}
+                  {status.behind > 0 && (
+                    <span className="text-xs text-orange-400">↓{status.behind}</span>
+                  )}
+                  {status.clean && status.ahead === 0 && status.behind === 0 && (
+                    <span className="text-xs text-green-600">✓ clean</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

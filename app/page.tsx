@@ -29,6 +29,21 @@ interface BacklogTask {
   section: string;
 }
 
+interface HeatmapDay {
+  date: string;
+  count: number;
+  projects: Record<string, number>;
+}
+
+interface HeatmapStats {
+  totalCommits: number;
+  activeDays: number;
+  maxDay: { date: string; count: number };
+  currentStreak: number;
+  longestStreak: number;
+  avgPerActiveDay: number;
+}
+
 interface HealthData {
   system: {
     hostname: string;
@@ -67,27 +82,33 @@ export default function Dashboard() {
   const [backlog, setBacklog] = useState<BacklogTask[]>([]);
   const [backlogStats, setBacklogStats] = useState({ total: 0, completed: 0, remaining: 0 });
   const [health, setHealth] = useState<HealthData | null>(null);
+  const [heatmapDays, setHeatmapDays] = useState<HeatmapDay[]>([]);
+  const [heatmapStats, setHeatmapStats] = useState<HeatmapStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState("");
 
   useEffect(() => {
     async function load() {
       try {
-        const [projRes, actRes, blRes, healthRes] = await Promise.all([
+        const [projRes, actRes, blRes, healthRes, heatRes] = await Promise.all([
           fetch("/api/projects"),
           fetch("/api/activity"),
           fetch("/api/backlog"),
           fetch("/api/health"),
+          fetch("/api/heatmap"),
         ]);
         const projData = await projRes.json();
         const actData = await actRes.json();
         const blData = await blRes.json();
         const healthData = await healthRes.json();
+        const heatData = await heatRes.json();
         setProjects(projData.projects);
         setActivity(actData.activity);
         setBacklog(blData.tasks || []);
         setBacklogStats({ total: blData.total || 0, completed: blData.completed || 0, remaining: blData.remaining || 0 });
         setHealth(healthData);
+        setHeatmapDays(heatData.days || []);
+        setHeatmapStats(heatData.stats || null);
         setLastUpdated(new Date().toLocaleTimeString());
       } catch (e) {
         console.error("Failed to load:", e);
@@ -131,6 +152,9 @@ export default function Dashboard() {
         <StatCard label="Lines of Code" value={totalLines} icon="💻" />
         <StatCard label="Recent Commits" value={totalCommits} icon="🔄" />
       </div>
+
+      {/* Contribution Heatmap */}
+      {heatmapDays.length > 0 && <ContributionHeatmap days={heatmapDays} stats={heatmapStats} />}
 
       {/* System Health */}
       {health && <HealthPanel health={health} />}
@@ -189,6 +213,112 @@ export default function Dashboard() {
               <ActivityItem key={`${entry.hash}-${i}`} entry={entry} />
             ))}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ContributionHeatmap({ days, stats }: { days: HeatmapDay[]; stats: HeatmapStats | null }) {
+  // Build weeks grid (columns = weeks, rows = days of week)
+  // Start from the first Sunday before the earliest date
+  const firstDate = new Date(days[0]?.date || new Date());
+  const startDay = firstDate.getDay(); // 0=Sunday
+  
+  // Pad with empty days at the start to align to Sunday
+  const paddedDays: (HeatmapDay | null)[] = Array(startDay).fill(null).concat(days);
+  
+  // Split into weeks (columns of 7)
+  const weeks: (HeatmapDay | null)[][] = [];
+  for (let i = 0; i < paddedDays.length; i += 7) {
+    weeks.push(paddedDays.slice(i, i + 7));
+  }
+  // Pad last week
+  const lastWeek = weeks[weeks.length - 1];
+  while (lastWeek && lastWeek.length < 7) lastWeek.push(null);
+
+  const maxCount = Math.max(1, ...days.map(d => d.count));
+  
+  function getColor(count: number): string {
+    if (count === 0) return "bg-gray-800";
+    const intensity = count / maxCount;
+    if (intensity > 0.75) return "bg-green-400";
+    if (intensity > 0.5) return "bg-green-500";
+    if (intensity > 0.25) return "bg-green-600";
+    return "bg-green-700/80";
+  }
+
+  const dayLabels = ["", "Mon", "", "Wed", "", "Fri", ""];
+  const months: { label: string; col: number }[] = [];
+  let lastMonth = -1;
+  weeks.forEach((week, wi) => {
+    const day = week.find(d => d !== null);
+    if (day) {
+      const m = new Date(day.date).getMonth();
+      if (m !== lastMonth) {
+        months.push({ label: new Date(day.date).toLocaleString("en", { month: "short" }), col: wi });
+        lastMonth = m;
+      }
+    }
+  });
+
+  return (
+    <div className="mb-8">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-xl font-semibold text-gray-300">Contributions</h2>
+        {stats && (
+          <div className="flex gap-4 text-sm text-gray-500">
+            <span><strong className="text-gray-300">{stats.totalCommits}</strong> commits</span>
+            <span><strong className="text-gray-300">{stats.activeDays}</strong> active days</span>
+            <span>🔥 <strong className="text-orange-400">{stats.currentStreak}</strong> day streak</span>
+            <span>Best: <strong className="text-gray-300">{stats.longestStreak}</strong> days</span>
+          </div>
+        )}
+      </div>
+      <div className="bg-gray-900 rounded-xl border border-gray-800 p-4 overflow-x-auto">
+        {/* Month labels */}
+        <div className="flex ml-8 mb-1">
+          {months.map((m, i) => (
+            <span
+              key={i}
+              className="text-xs text-gray-600"
+              style={{ position: "relative", left: `${m.col * 14}px`, marginRight: i < months.length - 1 ? "0" : "0" }}
+            >
+              {m.label}
+            </span>
+          ))}
+        </div>
+        <div className="flex gap-0.5">
+          {/* Day labels */}
+          <div className="flex flex-col gap-0.5 mr-1">
+            {dayLabels.map((label, i) => (
+              <div key={i} className="w-6 h-[12px] flex items-center justify-end">
+                <span className="text-[10px] text-gray-600">{label}</span>
+              </div>
+            ))}
+          </div>
+          {/* Weeks grid */}
+          {weeks.map((week, wi) => (
+            <div key={wi} className="flex flex-col gap-0.5">
+              {week.map((day, di) => (
+                <div
+                  key={di}
+                  className={`w-[12px] h-[12px] rounded-sm ${day ? getColor(day.count) : "bg-transparent"} transition-colors`}
+                  title={day ? `${day.date}: ${day.count} commit${day.count !== 1 ? "s" : ""}${day.count > 0 ? "\n" + Object.entries(day.projects).map(([p, c]) => `  ${p}: ${c}`).join("\n") : ""}` : ""}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+        {/* Legend */}
+        <div className="flex items-center gap-1 mt-2 ml-8">
+          <span className="text-[10px] text-gray-600 mr-1">Less</span>
+          <div className="w-[12px] h-[12px] rounded-sm bg-gray-800" />
+          <div className="w-[12px] h-[12px] rounded-sm bg-green-700/80" />
+          <div className="w-[12px] h-[12px] rounded-sm bg-green-600" />
+          <div className="w-[12px] h-[12px] rounded-sm bg-green-500" />
+          <div className="w-[12px] h-[12px] rounded-sm bg-green-400" />
+          <span className="text-[10px] text-gray-600 ml-1">More</span>
         </div>
       </div>
     </div>

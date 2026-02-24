@@ -44,6 +44,18 @@ interface HeatmapStats {
   avgPerActiveDay: number;
 }
 
+interface ServiceStatus {
+  name: string;
+  url: string;
+  port: number;
+  icon: string;
+  status: "up" | "down" | "degraded";
+  responseMs: number | null;
+  statusCode: number | null;
+  error: string | null;
+  checkedAt: string;
+}
+
 interface HealthData {
   system: {
     hostname: string;
@@ -84,24 +96,27 @@ export default function Dashboard() {
   const [health, setHealth] = useState<HealthData | null>(null);
   const [heatmapDays, setHeatmapDays] = useState<HeatmapDay[]>([]);
   const [heatmapStats, setHeatmapStats] = useState<HeatmapStats | null>(null);
+  const [services, setServices] = useState<ServiceStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState("");
 
   useEffect(() => {
     async function load() {
       try {
-        const [projRes, actRes, blRes, healthRes, heatRes] = await Promise.all([
+        const [projRes, actRes, blRes, healthRes, heatRes, svcRes] = await Promise.all([
           fetch("/api/projects"),
           fetch("/api/activity"),
           fetch("/api/backlog"),
           fetch("/api/health"),
           fetch("/api/heatmap"),
+          fetch("/api/services"),
         ]);
         const projData = await projRes.json();
         const actData = await actRes.json();
         const blData = await blRes.json();
         const healthData = await healthRes.json();
         const heatData = await heatRes.json();
+        const svcData = await svcRes.json();
         setProjects(projData.projects);
         setActivity(actData.activity);
         setBacklog(blData.tasks || []);
@@ -109,6 +124,7 @@ export default function Dashboard() {
         setHealth(healthData);
         setHeatmapDays(heatData.days || []);
         setHeatmapStats(heatData.stats || null);
+        setServices(svcData.services || []);
         setLastUpdated(new Date().toLocaleTimeString());
       } catch (e) {
         console.error("Failed to load:", e);
@@ -155,6 +171,9 @@ export default function Dashboard() {
 
       {/* Contribution Heatmap */}
       {heatmapDays.length > 0 && <ContributionHeatmap days={heatmapDays} stats={heatmapStats} />}
+
+      {/* Service Monitor */}
+      {services.length > 0 && <ServiceMonitor services={services} />}
 
       {/* System Health */}
       {health && <HealthPanel health={health} />}
@@ -404,6 +423,61 @@ function ProjectCard({ project }: { project: Project }) {
           </a>
         </div>
       )}
+    </div>
+  );
+}
+
+function ServiceMonitor({ services }: { services: ServiceStatus[] }) {
+  const upCount = services.filter(s => s.status === "up").length;
+  const allUp = upCount === services.length;
+
+  return (
+    <div className="mb-8">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-xl font-semibold text-gray-300">Services</h2>
+        <span className={`text-sm px-3 py-1 rounded-full border ${allUp ? "bg-green-500/10 text-green-400 border-green-500/30" : "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"}`}>
+          {allUp ? "All operational" : `${upCount}/${services.length} up`}
+        </span>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {services.map((svc) => {
+          const statusConfig = {
+            up: { color: "bg-green-500", ring: "ring-green-500/20", text: "text-green-400", label: "Operational" },
+            degraded: { color: "bg-yellow-500", ring: "ring-yellow-500/20", text: "text-yellow-400", label: "Degraded" },
+            down: { color: "bg-red-500", ring: "ring-red-500/20", text: "text-red-400", label: "Down" },
+          }[svc.status];
+
+          return (
+            <div key={svc.name} className="bg-gray-900 rounded-xl border border-gray-800 p-4 hover:border-gray-700 transition-colors">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xl">{svc.icon}</span>
+                  <span className="font-medium text-gray-200">{svc.name}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`w-2.5 h-2.5 rounded-full ${statusConfig.color} ring-4 ${statusConfig.ring} animate-pulse`} />
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className={statusConfig.text}>{statusConfig.label}</span>
+                <div className="flex items-center gap-3 text-gray-500">
+                  {svc.responseMs !== null && (
+                    <span className={svc.responseMs > 1000 ? "text-yellow-400" : "text-gray-500"}>
+                      {svc.responseMs}ms
+                    </span>
+                  )}
+                  <a href={svc.url} target="_blank" className="text-blue-400 hover:text-blue-300 text-xs">
+                    :{svc.port}
+                  </a>
+                </div>
+              </div>
+              {svc.error && (
+                <p className="text-xs text-red-400/70 mt-2 truncate">{svc.error}</p>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

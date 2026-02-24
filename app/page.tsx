@@ -56,6 +56,14 @@ interface ServiceStatus {
   checkedAt: string;
 }
 
+interface BuildCheck {
+  name: string;
+  icon: string;
+  checks: { name: string; status: "pass" | "fail" | "warn" | "skip"; message?: string; durationMs: number }[];
+  overall: "pass" | "fail" | "warn" | "skip";
+  durationMs: number;
+}
+
 interface HealthData {
   system: {
     hostname: string;
@@ -97,6 +105,8 @@ export default function Dashboard() {
   const [heatmapDays, setHeatmapDays] = useState<HeatmapDay[]>([]);
   const [heatmapStats, setHeatmapStats] = useState<HeatmapStats | null>(null);
   const [services, setServices] = useState<ServiceStatus[]>([]);
+  const [builds, setBuilds] = useState<BuildCheck[]>([]);
+  const [buildsLoading, setBuildsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState("");
 
@@ -174,6 +184,16 @@ export default function Dashboard() {
 
       {/* Service Monitor */}
       {services.length > 0 && <ServiceMonitor services={services} />}
+
+      {/* Build Status */}
+      <BuildStatusPanel builds={builds} loading={buildsLoading} onRefresh={async () => {
+        setBuildsLoading(true);
+        try {
+          const res = await fetch("/api/build-status");
+          const data = await res.json();
+          setBuilds(data.builds || []);
+        } catch {} finally { setBuildsLoading(false); }
+      }} />
 
       {/* System Health */}
       {health && <HealthPanel health={health} />}
@@ -421,6 +441,67 @@ function ProjectCard({ project }: { project: Project }) {
           >
             → localhost:{project.port}
           </a>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BuildStatusPanel({ builds, loading, onRefresh }: { builds: BuildCheck[]; loading: boolean; onRefresh: () => void }) {
+  const statusIcon = { pass: "✅", fail: "❌", warn: "⚠️", skip: "⏭️" };
+  const statusColor = { pass: "text-green-400", fail: "text-red-400", warn: "text-yellow-400", skip: "text-gray-400" };
+
+  return (
+    <div className="mb-8">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-xl font-semibold text-gray-300">Build Status</h2>
+        <button
+          onClick={onRefresh}
+          disabled={loading}
+          className="text-sm px-4 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-300 hover:bg-gray-700 hover:border-gray-600 transition-colors disabled:opacity-50"
+        >
+          {loading ? "Running checks..." : "Run Checks"}
+        </button>
+      </div>
+      {builds.length === 0 && !loading ? (
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 text-center text-gray-500 text-sm">
+          Click &quot;Run Checks&quot; to verify builds across all projects
+        </div>
+      ) : loading && builds.length === 0 ? (
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 text-center text-gray-400 animate-pulse">
+          Running compilation &amp; lint checks...
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {builds.map((build) => (
+            <div key={build.name} className={`bg-gray-900 rounded-xl border ${build.overall === "fail" ? "border-red-800" : "border-gray-800"} p-4`}>
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xl">{build.icon}</span>
+                  <span className="font-medium text-gray-200">{build.name}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-gray-500">{(build.durationMs / 1000).toFixed(1)}s</span>
+                  <span>{statusIcon[build.overall]}</span>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                {build.checks.map((check, i) => (
+                  <div key={i}>
+                    <div className="flex items-center justify-between text-sm">
+                      <span className={statusColor[check.status]}>
+                        {statusIcon[check.status]} {check.name}
+                      </span>
+                      <span className="text-xs text-gray-600">{(check.durationMs / 1000).toFixed(1)}s</span>
+                    </div>
+                    {check.message && (
+                      <p className="text-xs text-red-400/70 mt-0.5 pl-6 truncate">{check.message}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

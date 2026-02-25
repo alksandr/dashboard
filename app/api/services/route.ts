@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { appendChecks, type UptimeRecord } from "./uptime-store";
 
 interface ServiceConfig {
   name: string;
@@ -72,6 +73,21 @@ async function checkService(svc: ServiceConfig): Promise<ServiceStatus> {
 
 export async function GET() {
   const results = await Promise.all(SERVICES.map(checkService));
+
+  // Record to uptime history
+  const now = Date.now();
+  const uptimeRecords: UptimeRecord[] = results.map((r) => ({
+    service: r.name,
+    status: r.status,
+    responseMs: r.responseMs,
+    statusCode: r.statusCode,
+    timestamp: now,
+  }));
+  try {
+    appendChecks(uptimeRecords);
+  } catch (e) {
+    console.error("[services] Failed to record uptime history:", e);
+  }
 
   const summary = {
     total: results.length,

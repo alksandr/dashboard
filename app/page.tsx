@@ -56,6 +56,18 @@ interface ServiceStatus {
   checkedAt: string;
 }
 
+interface UptimeStat {
+  service: string;
+  total: number;
+  up: number;
+  degraded: number;
+  down: number;
+  uptimePercent: number;
+  avgResponseMs: number;
+  outages: { start: number; end: number; duration: number }[];
+  timeline: { timestamp: number; status: string; responseMs: number | null }[];
+}
+
 interface BuildCheck {
   name: string;
   icon: string;
@@ -106,6 +118,7 @@ export default function Dashboard() {
   const [heatmapStats, setHeatmapStats] = useState<HeatmapStats | null>(null);
   const [services, setServices] = useState<ServiceStatus[]>([]);
   const [builds, setBuilds] = useState<BuildCheck[]>([]);
+  const [uptimeStats, setUptimeStats] = useState<UptimeStat[]>([]);
   const [buildsLoading, setBuildsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState("");
@@ -113,13 +126,14 @@ export default function Dashboard() {
   useEffect(() => {
     async function load() {
       try {
-        const [projRes, actRes, blRes, healthRes, heatRes, svcRes] = await Promise.all([
+        const [projRes, actRes, blRes, healthRes, heatRes, svcRes, uptimeRes] = await Promise.all([
           fetch("/api/projects"),
           fetch("/api/activity"),
           fetch("/api/backlog"),
           fetch("/api/health"),
           fetch("/api/heatmap"),
           fetch("/api/services"),
+          fetch("/api/services/history?hours=24"),
         ]);
         const projData = await projRes.json();
         const actData = await actRes.json();
@@ -127,6 +141,7 @@ export default function Dashboard() {
         const healthData = await healthRes.json();
         const heatData = await heatRes.json();
         const svcData = await svcRes.json();
+        const uptimeData = await uptimeRes.json();
         setProjects(projData.projects);
         setActivity(actData.activity);
         setBacklog(blData.tasks || []);
@@ -135,6 +150,7 @@ export default function Dashboard() {
         setHeatmapDays(heatData.days || []);
         setHeatmapStats(heatData.stats || null);
         setServices(svcData.services || []);
+        setUptimeStats(uptimeData.stats || []);
         setLastUpdated(new Date().toLocaleTimeString());
       } catch (e) {
         console.error("Failed to load:", e);
@@ -184,6 +200,9 @@ export default function Dashboard() {
 
       {/* Service Monitor */}
       {services.length > 0 && <ServiceMonitor services={services} />}
+
+      {/* Uptime History */}
+      {uptimeStats.length > 0 && <UptimeHistory stats={uptimeStats} />}
 
       {/* Build Status */}
       <BuildStatusPanel builds={builds} loading={buildsLoading} onRefresh={async () => {
@@ -655,6 +674,114 @@ function HealthPanel({ health }: { health: HealthData }) {
               );
             })}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UptimeHistory({ stats }: { stats: UptimeStat[] }) {
+  function formatDuration(ms: number): string {
+    if (ms < 60000) return `${Math.round(ms / 1000)}s`;
+    if (ms < 3600000) return `${Math.round(ms / 60000)}m`;
+    return `${(ms / 3600000).toFixed(1)}h`;
+  }
+
+  function getUptimeColor(pct: number): string {
+    if (pct >= 99.9) return "text-green-400";
+    if (pct >= 99) return "text-green-500";
+    if (pct >= 95) return "text-yellow-400";
+    return "text-red-400";
+  }
+
+  // Build a 24-slot bar (one per hour) for each service
+  function buildHourlyBar(stat: UptimeStat) {
+    const now = Date.now();
+    const slots: { hour: number; status: "up" | "down" | "degraded" | "unknown" }[] = [];
+
+    for (let i = 23; i >= 0; i--) {
+      const slotStart = now - (i + 1) * 3600000;
+      const slotEnd = now - i * 3600000;
+
+      // Find timeline entries in this window
+      const relevant = stat.timeline.filter(
+        (t) => t.timestamp >= slotStart && t.timestamp < slotEnd
+      );
+
+      if (relevant.length === 0) {
+        // Use the last known status before this slot
+        const before = stat.timeline
+          .filter((t) => t.timestamp < slotStart)
+          .sort((a, b) => b.timestamp - a.timestamp)[0];
+        slots.push({
+          hour: 23 - i,
+          status: before ? (before.status as "up" | "down" | "degraded") : "unknown",
+        });
+      } else {
+        // If any down in this hour, mark down; any degraded, mark degraded; else up
+        const hasDown = relevant.some((r) => r.status === "down");
+        const hasDegraded = relevant.some((r) => r.status === "degraded");
+        slots.push({
+          hour: 23 - i,
+          status: hasDown ? "down" : hasDegraded ? "degraded" : "up",
+        });
+      }
+    }
+    return slots;
+  }
+
+  const slotColors = {
+    up: "bg-green-500",
+    degraded: "bg-yellow-500",
+    down: "bg-red-500",
+    unknown: "bg-gray-700",
+  };
+
+  return (
+    <div className="mb-8">
+      <h2 className="text-xl font-semibold text-gray-300 mb-3">Uptime — Last 24 Hours</h2>
+      <div className="bg-gray-900 rounded-xl border border-gray-800 p-4 space-y-4">
+        {stats.map((stat) => {
+          const slots = buildHourlyBar(stat);
+          return (
+            <div key={stat.service}>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-sm font-medium text-gray-300">{stat.service}</span>
+                <div className="flex items-center gap-4 text-xs">
+                  <span className={getUptimeColor(stat.uptimePercent)}>
+                    {stat.uptimePercent}% uptime
+                  </span>
+                  <span className="text-gray-500">avg {stat.avgResponseMs}ms</span>
+                  {stat.outages.length > 0 && (
+                    <span className="text-red-400">
+                      {stat.outages.length} outage{stat.outages.length !== 1 ? "s" : ""} (
+                      {formatDuration(stat.outages.reduce((s, o) => s + o.duration, 0))} total)
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex gap-0.5">
+                {slots.map((slot, i) => (
+                  <div
+                    key={i}
+                    className={`flex-1 h-6 rounded-sm ${slotColors[slot.status]} opacity-80 hover:opacity-100 transition-opacity`}
+                    title={`${slot.hour}h ago — ${slot.status}`}
+                  />
+                ))}
+              </div>
+              <div className="flex justify-between text-[10px] text-gray-600 mt-0.5">
+                <span>24h ago</span>
+                <span>Now</span>
+              </div>
+            </div>
+          );
+        })}
+        {/* Legend */}
+        <div className="flex items-center gap-3 pt-2 border-t border-gray-800">
+          <div className="flex items-center gap-1"><div className="w-3 h-3 rounded-sm bg-green-500" /><span className="text-[10px] text-gray-500">Up</span></div>
+          <div className="flex items-center gap-1"><div className="w-3 h-3 rounded-sm bg-yellow-500" /><span className="text-[10px] text-gray-500">Degraded</span></div>
+          <div className="flex items-center gap-1"><div className="w-3 h-3 rounded-sm bg-red-500" /><span className="text-[10px] text-gray-500">Down</span></div>
+          <div className="flex items-center gap-1"><div className="w-3 h-3 rounded-sm bg-gray-700" /><span className="text-[10px] text-gray-500">No data</span></div>
         </div>
       </div>
     </div>
